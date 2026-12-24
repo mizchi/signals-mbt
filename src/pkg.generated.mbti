@@ -202,6 +202,7 @@ pub struct Owner {
   cleanups : Array[() -> Unit]
   disposers : Array[() -> Unit]
   mut disposed : Bool
+  // private fields
 }
 pub fn Owner::dispose(Self) -> Unit
 pub fn Owner::new(Self?) -> Self

@@ -21,6 +21,8 @@ pub struct Owner {
   cleanups : Array[() -> Unit]
   disposers : Array[() -> Unit]
   mut disposed : Bool
+  /// Disposed owners still listed in `children`, waiting to be dropped
+  priv mut stale_children : Int
 }
 
 ///|
@@ -33,6 +35,7 @@ pub fn Owner::new(parent : Owner?) -> Owner {
     cleanups: [],
     disposers: [],
     disposed: false,
+    stale_children: 0,
   }
   // Register with parent
   if parent is Some(p) {
@@ -64,9 +67,16 @@ pub fn Owner::dispose(self : Owner) -> Unit {
   self.children.clear()
   self.disposers.clear()
   self.cleanups.clear()
-  // Remove from parent's children
-  if self.parent is Some(p) {
-    p.children.retain(fn(child) { child.id != self.id })
+  self.stale_children = 0
+  // Drop from the parent's children. A parent that is being disposed clears
+  // the whole list itself. Otherwise compact once half of the list is stale:
+  // searching the list for every disposed child makes clearing n rows O(n^2).
+  if self.parent is Some(p) && !p.disposed {
+    p.stale_children = p.stale_children + 1
+    if p.stale_children * 2 >= p.children.length() {
+      p.children.retain(fn(child) { !child.disposed })
+      p.stale_children = 0
+    }
   }
 }
 
