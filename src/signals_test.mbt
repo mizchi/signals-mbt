@@ -1655,3 +1655,99 @@ test "glitch-free: cross-dependency updates" {
   // derived should be updated to 10
   assert_eq(derived.get(), 10)
 }
+
+///|
+test "fan-out runs every subscriber once per write, in subscription order" {
+  let source = @signals.signal(0)
+  let runs : Array[Int] = []
+  for i in 0..<300 {
+    let _ = @signals.render_effect(fn() {
+      let _ = source.get()
+      runs.push(i)
+    })
+  }
+  let expected = Array::makei(300, fn(i) { i })
+  assert_true(runs == expected)
+  runs.clear()
+  source.set(1)
+  assert_true(runs == expected)
+  runs.clear()
+  @signals.batch(fn() {
+    source.set(2)
+    source.set(3)
+  })
+  assert_true(runs == expected)
+}
+
+///|
+test "a write inside an effect drains the rest of the queue once" {
+  let source = @signals.signal(0)
+  let derived = @signals.signal(0)
+  let log : Array[String] = []
+  let _ = @signals.render_effect(fn() {
+    let v = source.get()
+    log.push("a\{v}")
+    derived.set(v * 10)
+  })
+  let _ = @signals.render_effect(fn() { log.push("b\{source.get()}") })
+  let _ = @signals.render_effect(fn() { log.push("c\{derived.get()}") })
+  log.clear()
+  source.set(1)
+  assert_eq(log.join(","), "a1,b1,c10")
+  log.clear()
+  source.set(2)
+  assert_eq(log.join(","), "a2,b2,c20")
+}
+
+///|
+test "disposed child owners do not pile up in a live parent" {
+  let parent = @signals.create_root(fn(_) { @signals.get_owner() }).unwrap()
+  let disposed = Ref(0)
+  let disposers = @signals.run_with_owner(parent, fn() {
+    Array::makei(100, fn(_) {
+      let (_, dispose) = @signals.create_root_with_dispose(fn() {
+        @signals.on_cleanup(fn() { disposed.val = disposed.val + 1 })
+      })
+      dispose
+    })
+  })
+  assert_eq(parent.children.length(), 100)
+  for i, dispose in disposers {
+    dispose()
+    // Never more stale entries than live ones
+    assert_true(parent.children.length() <= 2 * (99 - i))
+  }
+  assert_eq(disposed.val, 100)
+  assert_eq(parent.children.length(), 0)
+}
+
+///|
+test "a disposed parent disposes its remaining children last to first" {
+  let log : Array[Int] = []
+  let parent = @signals.create_root(fn(_) { @signals.get_owner() }).unwrap()
+  let disposers = @signals.run_with_owner(parent, fn() {
+    Array::makei(5, fn(i) {
+      let (_, dispose) = @signals.create_root_with_dispose(fn() {
+        @signals.on_cleanup(fn() { log.push(i) })
+      })
+      dispose
+    })
+  })
+  disposers[2]()
+  parent.dispose()
+  parent.dispose()
+  assert_eq(log.map(fn(i) { i.to_string() }).join(","), "2,4,3,1,0")
+}
+
+///|
+test "children created under a disposed parent are dropped when disposed" {
+  let parent = @signals.create_root(fn(_) { @signals.get_owner() }).unwrap()
+  parent.dispose()
+  for _ in 0..<10 {
+    let (_, dispose) = @signals.run_with_owner(parent, fn() {
+      @signals.create_root_with_dispose(fn() {  })
+    })
+    dispose()
+  }
+  assert_eq(parent.children.length(), 0)
+}

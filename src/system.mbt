@@ -29,7 +29,9 @@ let queued : Array[EffectNode?] = Array::make(1024, None)
 let callback_queue : Array[() -> Unit] = []
 
 ///|
-let callback_queue_nodes : Array[ReactiveNode] = [] // Track which nodes are queued
+/// Next callback to run. Entries before it have run; the queue is emptied once
+/// it is drained, so taking an entry never shifts the rest.
+let callback_queue_head : Ref[Int] = Ref(0)
 
 ///|
 /// Get current active subscriber
@@ -408,21 +410,13 @@ pub fn check_dirty(
 
 ///|
 /// Notify an effect - queue it for execution
+///
+/// `Watching` is unset while an effect is queued and set again only when it
+/// runs, so the flag alone says whether the effect is already in the queue.
 fn notify_effect(node : ReactiveNode) -> Unit {
-  if node.effect_callback is Some(callback) {
-    // Check if already queued (avoid duplicates)
-    let mut already_queued = false
-    for n in callback_queue_nodes {
-      if physical_equal(n, node) {
-        already_queued = true
-        break
-      }
-    }
-    if !already_queued {
-      callback_queue.push(callback)
-      callback_queue_nodes.push(node)
-      node.flags.unset(Watching)
-    }
+  if node.effect_callback is Some(callback) && node.flags.has(Watching) {
+    callback_queue.push(callback)
+    node.flags.unset(Watching)
   }
 }
 
@@ -455,11 +449,15 @@ pub fn flush() -> Unit {
   queued_length.val = 0
 
   // Run callback queue
-  while callback_queue.length() > 0 {
-    let callback = callback_queue.remove(0)
-    let _ = callback_queue_nodes.remove(0)
+  // A callback can write a signal and flush again: that inner flush drains and
+  // resets the queue, and this loop then finds it empty.
+  while callback_queue_head.val < callback_queue.length() {
+    let callback = callback_queue[callback_queue_head.val]
+    callback_queue_head.val = callback_queue_head.val + 1
     callback()
   }
+  callback_queue.clear()
+  callback_queue_head.val = 0
 }
 
 ///|
