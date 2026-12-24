@@ -1738,3 +1738,16 @@ test "a disposed parent disposes its remaining children last to first" {
   parent.dispose()
   assert_eq(log.map(fn(i) { i.to_string() }).join(","), "2,4,3,1,0")
 }
+
+///|
+test "children created under a disposed parent are dropped when disposed" {
+  let parent = @signals.create_root(fn(_) { @signals.get_owner() }).unwrap()
+  parent.dispose()
+  for _ in 0..<10 {
+    let (_, dispose) = @signals.run_with_owner(parent, fn() {
+      @signals.create_root_with_dispose(fn() {  })
+    })
+    dispose()
+  }
+  assert_eq(parent.children.length(), 0)
+}
