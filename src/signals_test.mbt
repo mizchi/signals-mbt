@@ -1751,3 +1751,116 @@ test "children created under a disposed parent are dropped when disposed" {
   }
   assert_eq(parent.children.length(), 0)
 }
+
+///|
+test "a child created by its parent's cleanup is disposed too" {
+  let log : Array[String] = []
+  let parent = @signals.create_root(fn(_) { @signals.get_owner() }).unwrap()
+  parent.cleanups.push(fn() {
+    log.push("parent")
+    @signals.run_with_owner(parent, fn() {
+      @signals.create_root(fn(_) {
+        @signals.on_cleanup(fn() { log.push("late child") })
+      })
+    })
+  })
+  parent.dispose()
+  assert_eq(log.join(","), "parent,late child")
+  assert_eq(parent.children.length(), 0)
+}
+
+///|
+test "an effect and a cleanup registered by a cleanup are released too" {
+  let source = @signals.signal(0)
+  let runs = Ref(0)
+  let released = Ref(0)
+  let parent = @signals.create_root(fn(_) { @signals.get_owner() }).unwrap()
+  parent.cleanups.push(fn() {
+    @signals.run_with_owner(parent, fn() {
+      @signals.on_cleanup(fn() { released.val = released.val + 1 })
+      @signals.render_effect(fn() {
+        ignore(source.get())
+        runs.val = runs.val + 1
+      })
+      |> ignore
+    })
+  })
+  parent.dispose()
+  assert_eq(runs.val, 1)
+  assert_eq(released.val, 1)
+  source.set(1)
+  assert_eq(runs.val, 1)
+}
+
+///|
+/// Mimics a conditional or keyed view. An effect rebuilds its content under the
+/// captured owner whenever `version` changes, as Luna's `show` and `for_each` do.
+fn rebuilt_view(
+  owner : @signals.Owner,
+  version : @signals.Signal[Int],
+  content : (Int) -> Unit,
+) -> Unit {
+  let previous : Ref[(() -> Unit)?] = Ref(None)
+  @signals.run_with_owner(owner, fn() {
+    @signals.render_effect(fn() {
+      let current = version.get()
+      if previous.val is Some(dispose) {
+        dispose()
+      }
+      let (_, dispose) = @signals.untracked(fn() {
+        @signals.run_with_owner(owner, fn() {
+          @signals.create_root_with_dispose(fn() { content(current) })
+        })
+      })
+      previous.val = Some(dispose)
+    })
+    |> ignore
+  })
+}
+
+///|
+test "content that an effect rebuilds during disposal is disposed too" {
+  let version = @signals.signal(0)
+  let tick = @signals.signal(0)
+  let runs = Ref(0)
+  let log : Array[String] = []
+  let parent = @signals.create_root(fn(_) { @signals.get_owner() }).unwrap()
+  parent.cleanups.push(fn() { log.push("parent") })
+  rebuilt_view(parent, version, fn(current) {
+    @signals.register_owner_cleanup(fn() { log.push("content \{current}") })
+    @signals.render_effect(fn() {
+      ignore(tick.get())
+      runs.val = runs.val + 1
+    })
+    |> ignore
+  })
+  // Disposed before the view, while the effect of the view is still alive
+  @signals.run_with_owner(parent, fn() {
+    @signals.create_root(fn(_) {
+      @signals.register_owner_cleanup(fn() { version.set(1) })
+    })
+  })
+  parent.dispose()
+  // Children go before the cleanups of their parent, late ones included
+  assert_eq(log.join(","), "content 0,content 1,parent")
+  assert_eq(runs.val, 2)
+  tick.set(1)
+  assert_eq(runs.val, 2)
+}
+
+///|
+test "disposal ends when disposing the content asks for new content" {
+  let version = @signals.signal(0)
+  let live = Ref(0)
+  let parent = @signals.create_root(fn(_) { @signals.get_owner() }).unwrap()
+  rebuilt_view(parent, version, fn(_) {
+    live.val = live.val + 1
+    @signals.register_owner_cleanup(fn() {
+      live.val = live.val - 1
+      version.set(version.peek() + 1)
+    })
+  })
+  parent.dispose()
+  assert_eq(live.val, 0)
+  assert_eq(parent.children.length(), 0)
+}

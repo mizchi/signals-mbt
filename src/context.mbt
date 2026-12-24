@@ -21,7 +21,7 @@ pub struct Owner {
   cleanups : Array[() -> Unit]
   disposers : Array[() -> Unit]
   mut disposed : Bool
-  /// True while `dispose` runs. It clears `children` itself at the end
+  /// True while `dispose` runs. It empties `children` itself
   priv mut disposing : Bool
   /// Disposed owners still listed in `children`, waiting to be dropped
   priv mut stale_children : Int
@@ -48,6 +48,21 @@ pub fn Owner::new(parent : Owner?) -> Owner {
 }
 
 ///|
+/// Call `f` on the current items, last to first, and remove them. Items that
+/// `f` adds stay in the array.
+fn[T] take_last_to_first(items : Array[T], f : (T) -> Unit) -> Unit {
+  let count = items.length()
+  for i = count - 1; i >= 0; i = i - 1 {
+    f(items[i])
+  }
+  if items.length() == count {
+    items.clear()
+  } else {
+    items.drain(0, count) |> ignore
+  }
+}
+
+///|
 /// Dispose this owner and all its children
 pub fn Owner::dispose(self : Owner) -> Unit {
   if self.disposed {
@@ -55,22 +70,22 @@ pub fn Owner::dispose(self : Owner) -> Unit {
   }
   self.disposed = true
   self.disposing = true
-  // Dispose children first (depth-first)
-  for i = self.children.length() - 1; i >= 0; i = i - 1 {
-    self.children[i].dispose()
+  // Any of these callbacks can add more children, disposers or cleanups to this
+  // owner, for example when a cleanup sets a signal and an effect that is still
+  // alive rebuilds its content. Repeat until nothing is left. Each pass handles
+  // only the entries it starts with, so the effects are stopped before the
+  // content they rebuilt is disposed and cannot rebuild it again.
+  while true {
+    if !self.children.is_empty() || !self.disposers.is_empty() {
+      // Dispose children first (depth-first), then run disposers (for effects)
+      take_last_to_first(self.children, fn(child) { child.dispose() })
+      take_last_to_first(self.disposers, fn(disposer) { disposer() })
+    } else if !self.cleanups.is_empty() {
+      take_last_to_first(self.cleanups, fn(cleanup) { cleanup() })
+    } else {
+      break
+    }
   }
-  // Run disposers (for effects)
-  for i = self.disposers.length() - 1; i >= 0; i = i - 1 {
-    self.disposers[i]()
-  }
-  // Run cleanups
-  for i = self.cleanups.length() - 1; i >= 0; i = i - 1 {
-    self.cleanups[i]()
-  }
-  // Clear arrays
-  self.children.clear()
-  self.disposers.clear()
-  self.cleanups.clear()
   self.stale_children = 0
   self.disposing = false
   // Drop from the parent's children. A parent that is being disposed clears
